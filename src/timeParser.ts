@@ -67,6 +67,11 @@ export function parseResetTime(timeStr: string, timezone: string): Date | null {
   return resetDate;
 }
 
+/** Returns the time at which "continue" should be sent: 1 minute after reset. */
+export function computeSendTime(resetDate: Date): Date {
+  return new Date(resetDate.getTime() + 60_000);
+}
+
 function pad(n: number): string {
   return String(n).padStart(2, '0');
 }

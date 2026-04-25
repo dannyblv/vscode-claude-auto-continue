@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as cp from 'child_process';
 import { LimitInfo } from './sessionWatcher';
 import { StatusBarManager } from './statusBar';
+import { computeSendTime } from './timeParser';
 
 export class Scheduler implements vscode.Disposable {
   private timer: NodeJS.Timeout | undefined;
@@ -14,9 +15,11 @@ export class Scheduler implements vscode.Disposable {
     this.cancel(false);
     this.current = info;
 
-    this.statusBar.showCountdown(info.resetDate, info.preview);
+    // Send 1 minute after the reset time so the session is definitely active
+    const sendDate = computeSendTime(info.resetDate);
+    this.statusBar.showCountdown(sendDate, info.preview);
 
-    const delay = info.resetDate.getTime() - Date.now();
+    const delay = sendDate.getTime() - Date.now();
     if (delay <= 0) {
       void this.send(info);
       return;

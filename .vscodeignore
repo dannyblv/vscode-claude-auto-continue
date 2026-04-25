@@ -4,7 +4,7 @@ out/**
 node_modules/**
 .deepgrep/**
 .claude/**
-*.map
+**/*.map
 tsconfig.json
 esbuild.js
 readme.md
