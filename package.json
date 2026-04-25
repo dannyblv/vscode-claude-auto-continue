@@ -1,0 +1,45 @@
+{
+  "name": "claude-continue",
+  "displayName": "Claude Continue",
+  "description": "Automatically sends 'continue' when your Claude Code session limit resets",
+  "version": "0.1.0",
+  "publisher": "claude-continue",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "anthropic",
+    "continue",
+    "session limit",
+    "auto continue"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "claude-continue.cancel",
+        "title": "Claude Continue: Cancel scheduled send"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "vscode:prepublish": "node esbuild.js --production",
+    "package": "npx vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.3.0"
+  }
+}
