@@ -2,7 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode';
-import { extractLimitInfo, parseResetTime } from './timeParser';
+import {
+  extractLimitInfo,
+  extractQuotaResetsAt,
+  parseResetTime,
+} from './timeParser';
 
 export interface LimitInfo {
   sessionId: string;
@@ -14,8 +18,11 @@ export interface LimitInfo {
 type OnLimitDetected = (info: LimitInfo) => void;
 
 const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
+const SESSION_JSONL =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
+const SCAN_WINDOW = 300;
+const STALE_MS = 2 * 60 * 1000;
 
-// Debounce map: sessionId -> last processed line count, to avoid re-triggering
 const processed = new Set<string>();
 
 export class SessionWatcher implements vscode.Disposable {
@@ -25,19 +32,56 @@ export class SessionWatcher implements vscode.Disposable {
 
   start() {
     if (!fs.existsSync(PROJECTS_DIR)) return;
+    this.scanExisting();
     this.watch();
+  }
+
+  private scanExisting() {
+    let best: { info: LimitInfo; mtime: number } | undefined;
+
+    let projectDirs: fs.Dirent[];
+    try {
+      projectDirs = fs.readdirSync(PROJECTS_DIR, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of projectDirs) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(PROJECTS_DIR, entry.name);
+      let names: string[];
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!SESSION_JSONL.test(name)) continue;
+        const fullPath = path.join(dir, name);
+        const info = this.findLimit(fullPath);
+        if (!info) continue;
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(fullPath).mtimeMs;
+        } catch {
+          /* keep 0 */
+        }
+        if (!best || mtime > best.mtime) best = { info, mtime };
+      }
+    }
+
+    if (best) this.onLimitDetected(best.info);
   }
 
   private watch() {
     try {
-      // recursive: true works on macOS and Windows (not Linux, but Claude Code
-      // is only officially supported on macOS and Windows anyway)
       this.watcher = fs.watch(
         PROJECTS_DIR,
         { recursive: true },
         (_event, filename) => {
-          if (!filename || !filename.endsWith('.jsonl')) return;
+          if (!filename || !SESSION_JSONL.test(path.basename(filename))) return;
           const fullPath = path.join(PROJECTS_DIR, filename);
+          if (path.dirname(path.dirname(fullPath)) !== PROJECTS_DIR) return;
           this.checkFile(fullPath);
         }
       );
@@ -47,6 +91,11 @@ export class SessionWatcher implements vscode.Disposable {
   }
 
   private checkFile(filePath: string) {
+    const info = this.findLimit(filePath);
+    if (info) this.onLimitDetected(info);
+  }
+
+  private findLimit(filePath: string): LimitInfo | undefined {
     let content: string;
     try {
       content = fs.readFileSync(filePath, 'utf-8');
@@ -57,42 +106,32 @@ export class SessionWatcher implements vscode.Disposable {
     const lines = content.trim().split('\n').filter(Boolean);
     if (lines.length === 0) return;
 
-    // Only inspect the last few lines — the limit message is always appended last
-    const recentLines = lines.slice(-5);
+    const sessionId = path.basename(filePath, '.jsonl');
+    const window = lines.slice(-SCAN_WINDOW);
 
-    for (const line of recentLines) {
+    for (let i = window.length - 1; i >= 0; i--) {
       let data: unknown;
       try {
-        data = JSON.parse(line);
+        data = JSON.parse(window[i]);
       } catch {
         continue;
       }
 
-      // Stringify the whole entry so we catch the message regardless of nesting
-      const raw = JSON.stringify(data);
-      const limitInfo = extractLimitInfo(raw);
-      if (!limitInfo) continue;
+      const reset = resolveReset(data);
+      if (!reset) continue;
+      if (reset.date.getTime() + STALE_MS < Date.now()) continue;
 
-      // Deduplicate: key on file path + reset time string
-      const key = `${filePath}:${limitInfo.timeStr}`;
+      const key = `${filePath}:${reset.date.getTime()}`;
       if (processed.has(key)) return;
       processed.add(key);
-      // Expire the dedup key after 6 hours so it can re-trigger tomorrow
       setTimeout(() => processed.delete(key), 6 * 60 * 60 * 1000);
 
-      const resetDate = parseResetTime(limitInfo.timeStr, limitInfo.timezone);
-      if (!resetDate) return;
-
-      const sessionId = extractSessionId(data) ?? path.basename(filePath, '.jsonl');
-      const preview = findLastUserMessage(lines);
-
-      this.onLimitDetected({
-        sessionId,
-        resetDate,
-        resetTimeDisplay: `${limitInfo.timeStr} (${limitInfo.timezone})`,
-        preview,
-      });
-      return;
+      return {
+        sessionId: extractSessionId(data) ?? sessionId,
+        resetDate: reset.date,
+        resetTimeDisplay: reset.display,
+        preview: findLastUserMessage(lines),
+      };
     }
   }
 
@@ -101,13 +140,48 @@ export class SessionWatcher implements vscode.Disposable {
   }
 }
 
+function resolveReset(
+  data: unknown
+): { date: Date; display: string } | undefined {
+  const resetsAt = extractQuotaResetsAt(data);
+  const limitInfo = extractLimitInfo(JSON.stringify(data));
+
+  if (resetsAt !== undefined) {
+    const date = new Date(resetsAt);
+    if (Number.isNaN(date.getTime())) return;
+    const display = limitInfo
+      ? `${limitInfo.timeStr} (${limitInfo.timezone})`
+      : date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return { date, display };
+  }
+
+  if (!limitInfo) return;
+  const entryMs = entryTimestamp(data);
+  if (entryMs !== undefined && Date.now() - entryMs > 6 * 60 * 60 * 1000) {
+    return;
+  }
+  const date = parseResetTime(limitInfo.timeStr, limitInfo.timezone);
+  if (!date) return;
+  return {
+    date,
+    display: `${limitInfo.timeStr} (${limitInfo.timezone})`,
+  };
+}
+
+function entryTimestamp(data: unknown): number | undefined {
+  if (!data || typeof data !== 'object') return;
+  const ts = (data as Record<string, unknown>)['timestamp'];
+  if (typeof ts !== 'string') return;
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
 // ---------- helpers ----------
 
 function extractSessionId(data: unknown): string | undefined {
   if (data && typeof data === 'object') {
     const obj = data as Record<string, unknown>;
     if (typeof obj['sessionId'] === 'string') return obj['sessionId'];
-    if (typeof obj['uuid'] === 'string') return obj['uuid'];
   }
   return undefined;
 }

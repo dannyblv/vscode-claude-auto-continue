@@ -12,6 +12,32 @@ export function extractLimitInfo(text: string): RawLimitInfo | null {
   return { timeStr: match[1].trim(), timezone: match[2].trim() };
 }
 
+/** Unix ms from a JSONL entry's quotaLimits.resetsAt (seconds or ms). */
+export function extractQuotaResetsAt(data: unknown): number | undefined {
+  const seen = new Set<unknown>();
+
+  const walk = (node: unknown): number | undefined => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    const obj = node as Record<string, unknown>;
+    const ql = obj['quotaLimits'];
+    if (ql && typeof ql === 'object') {
+      const resetsAt = (ql as Record<string, unknown>)['resetsAt'];
+      if (typeof resetsAt === 'number' && Number.isFinite(resetsAt)) {
+        return resetsAt < 1e12 ? resetsAt * 1000 : resetsAt;
+      }
+    }
+    for (const value of Object.values(obj)) {
+      if (value && typeof value === 'object') {
+        const found = walk(value);
+        if (found !== undefined) return found;
+      }
+    }
+  };
+
+  return walk(data);
+}
+
 export function parseResetTime(timeStr: string, timezone: string): Date | null {
   const match = timeStr.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i);
   if (!match) return null;
