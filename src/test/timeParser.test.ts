@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractLimitInfo, parseResetTime, computeSendTime } from '../timeParser';
+import {
+  extractLimitInfo,
+  extractQuotaResetsAt,
+  parseResetTime,
+  computeSendTime,
+} from '../timeParser';
 
 // ---------------------------------------------------------------------------
 // extractLimitInfo
@@ -33,11 +38,40 @@ describe('extractLimitInfo', () => {
     assert.equal(extractLimitInfo(''), null);
   });
 
+  it('parses session-limit wording with a middle dot', () => {
+    const msg = "You've hit your session limit · resets 4:10am (America/Toronto)";
+    const result = extractLimitInfo(msg);
+    assert.ok(result);
+    assert.equal(result.timeStr, '4:10am');
+    assert.equal(result.timezone, 'America/Toronto');
+  });
+
   it('handles "reset" (no s) variant', () => {
     const result = extractLimitInfo("limit reset 9:00am (America/New_York)");
     assert.ok(result);
     assert.equal(result.timeStr, '9:00am');
     assert.equal(result.timezone, 'America/New_York');
+  });
+});
+
+describe('extractQuotaResetsAt', () => {
+  it('reads unix seconds from a nested quotaLimits object', () => {
+    const ms = extractQuotaResetsAt({
+      type: 'assistant',
+      quotaLimits: { status: 'rejected', resetsAt: 1788941400 },
+    });
+    assert.equal(ms, 1788941400 * 1000);
+  });
+
+  it('reads already-millisecond timestamps as-is', () => {
+    const ms = extractQuotaResetsAt({
+      message: { quotaLimits: { resetsAt: 1788941400000 } },
+    });
+    assert.equal(ms, 1788941400000);
+  });
+
+  it('returns undefined when quotaLimits is absent', () => {
+    assert.equal(extractQuotaResetsAt({ type: 'assistant' }), undefined);
   });
 });
 
